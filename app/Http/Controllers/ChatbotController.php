@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Report;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 
@@ -28,7 +29,8 @@ class ChatbotController extends Controller
         'lapor', 'melapor', 'buat laporan', 'mau lapor', 'ingin melapor',
         'saya mau lapor', 'saya ingin melapor', 'buat pengaduan', 'pengaduan',
         'mau mengadu', 'ingin mengadu', 'aduan', 'laporkan', 'saya ingin lapor',
-        'bikin laporan', 'kirim laporan', 'ajukan laporan', 'laporan baru',
+        'melaporkan', 'ingin melaporkan', 'membuat laporan', 'bikin laporan',
+        'kirim laporan', 'ajukan laporan', 'laporan baru',
     ];
 
     /**
@@ -60,9 +62,14 @@ class ChatbotController extends Controller
             return $this->handleReportStep($sessionId, $reportState, $message, $lowerMsg);
         }
 
+        $localReply = $this->answerCommonQuestion($lowerMsg);
+        if ($localReply !== null) {
+            return $this->localResponse($sessionId, $localReply, 'local_faq');
+        }
+
         // Deteksi intent "buat laporan" — mulai flow pelaporan
         if ($this->isReportIntent($lowerMsg)) {
-            return $this->startReportFlow($sessionId);
+            return $this->startReportFlow($sessionId, $message);
         }
 
         // 2. Fast Path Token Saver: Sapaan dasar diselesaikan lokal (0 Token LLM terpakai)
@@ -123,6 +130,14 @@ class ChatbotController extends Controller
             }
         }
 
+        if (!$this->isCommunityIssue($lowerMsg)) {
+            return $this->localResponse(
+                $sessionId,
+                'Maaf, saya SAPA AI untuk membantu membuat dan memantau laporan warga. Saya belum memiliki informasi resmi untuk pertanyaan tersebut. Untuk layanan administrasi, silakan konfirmasi ke kantor kelurahan; jika ingin melapor, ketik "lapor".',
+                'local_scope'
+            );
+        }
+
         // 4. Token Saver: Cache jawaban untuk pertanyaan identik selama 10 menit
         $cacheKey = 'langflow_cache_' . md5($lowerMsg);
         if (Cache::has($cacheKey)) {
@@ -147,6 +162,20 @@ class ChatbotController extends Controller
             'input_type' => 'text',
             'input_value' => $message,
             'session_id' => $sessionId,
+            'tweaks' => [
+                'Webhook-d5dIC' => [
+                    'data' => json_encode([
+                        'nama_pelapor' => 'Warga',
+                        'email_pelapor' => '-',
+                        'telepon_pelapor' => '-',
+                        'kategori' => 'Laporan Masyarakat',
+                        'deskripsi' => $message,
+                        'foto_url' => '-',
+                        'lat' => '-',
+                        'lng' => '-',
+                    ]),
+                ],
+            ],
         ];
 
         $headers = [
@@ -165,6 +194,7 @@ class ChatbotController extends Controller
             if ($response->successful()) {
                 $data = $response->json();
                 $reply = $this->extractReplyText($data);
+                $reply = $this->formatUrgencyReply($reply);
 
                 // Simpan jawaban valid ke cache 10 menit untuk hemat token
                 if (!empty($reply) && strlen($reply) > 5) {
@@ -199,13 +229,57 @@ class ChatbotController extends Controller
     //  REPORT FLOW — Multi-step conversational state management
     // ================================================================
 
+    private function answerCommonQuestion(string $message): ?string
+    {
+        if (preg_match('/\b(cara|bagaimana|gimana|cek|pantau|lacak|status|progres|perkembangan)\b/i', $message)
+            && preg_match('/\b(laporan|aduan|kode|tracking|sapa)\b/i', $message)) {
+            return 'Untuk memantau laporan, masukkan kode SAPA-XXXXXXXX di chat ini atau buka menu "Pantau Laporan" lalu masukkan kode tersebut.';
+        }
+
+        if (preg_match('/\b(cara|bagaimana|gimana|prosedur|alur|langkah)\b/i', $message)
+            && preg_match('/\b(lapor|melapor|laporan|pengaduan|aduan)\b/i', $message)) {
+            return 'Untuk melaporkan masalah lingkungan, klik "Buat Laporan Cepat" di beranda atau ketik "lapor" di chat ini. Setelah laporan dikirim, simpan kode SAPA untuk memantau statusnya.';
+        }
+
+        if (preg_match('/\b(surat|domisili|akta|ktp|kk|skck|perizinan)\b/i', $message)) {
+            return 'SAPA saat ini membantu pembuatan dan pemantauan laporan warga, bukan pengurusan surat. Saya belum memiliki informasi resmi tentang persyaratan surat; silakan konfirmasi ke kantor kelurahan setempat agar mendapat informasi yang tepat.';
+        }
+
+        if (preg_match('/\b(apa itu|tentang|kepanjangan)\b/i', $message)
+            && preg_match('/\b(sapa|layanan ini)\b/i', $message)) {
+            return 'SAPA adalah Sistem Aspirasi dan Pengaduan Masyarakat. Warga dapat mengirim laporan lingkungan dan memantau tindak lanjutnya menggunakan kode laporan.';
+        }
+
+        return null;
+    }
+
+    private function isCommunityIssue(string $message): bool
+    {
+        return preg_match('/\b(jalan|sampah|banjir|lampu|selokan|pohon|keamanan|kebersihan|fasilitas|trotoar|parkir|drainase|genangan|kebakaran|tawuran|gangguan|rusak|bising|limbah|longsor|macet|penerangan|lingkungan|pungli)\b/i', $message) === 1;
+    }
+
+    private function localResponse(string $sessionId, string $reply, string $source)
+    {
+        return response()->json([
+            'output_type' => 'chat',
+            'input_type' => 'text',
+            'session_id' => $sessionId,
+            'reply' => $reply,
+            'source' => $source,
+        ]);
+    }
+
     /**
      * Deteksi apakah pesan warga bermaksud membuat laporan.
      */
     private function isReportIntent(string $lowerMsg): bool
     {
+        if (preg_match('/\b(tidak|bukan|nggak|gak|jangan)\s+(mau\s+|ingin\s+)?(lapor|melapor|aduan|mengadu)\b/i', $lowerMsg)) {
+            return false;
+        }
+
         foreach (self::REPORT_KEYWORDS as $keyword) {
-            if (str_contains($lowerMsg, $keyword)) {
+            if (preg_match('/\b' . preg_quote($keyword, '/') . '\b/i', $lowerMsg)) {
                 return true;
             }
         }
@@ -240,20 +314,80 @@ class ChatbotController extends Controller
     /**
      * Mulai flow pelaporan — langkah pertama: tanya nama.
      */
-    private function startReportFlow(string $sessionId)
+    private function startReportFlow(string $sessionId, string $message)
     {
+        $data = $this->extractInitialReportDetails($message);
+
         $this->saveReportState($sessionId, [
             'step' => 'ask_name',
-            'data' => [],
+            'data' => $data,
         ]);
+
+        $summary = '';
+        if (isset($data['title'])) {
+            $summary = "Saya sudah mencatat **{$data['title']}**";
+            if (isset($data['category'])) {
+                $summary .= " dengan kategori **{$data['category']}**";
+            }
+            $summary .= ". Detail yang Anda sampaikan tersimpan, jadi tidak perlu diulang.\n\n";
+        }
 
         $reply = "📝 **Mode Laporan Aktif**\n\n"
             . "Baik, saya akan membantu Anda membuat laporan.\n"
             . "Kita akan melalui beberapa langkah singkat.\n\n"
+            . $summary
             . "Pertama, **siapa nama lengkap Anda?**\n\n"
             . "_Ketik \"batal\" kapan saja untuk membatalkan._";
 
         return $this->reportResponse($sessionId, $reply);
+    }
+
+    private function extractInitialReportDetails(string $message): array
+    {
+        $description = preg_replace(
+            '/^(?:(?:saya|aku)\s+)?(?:(?:ingin|mau)\s+)?(?:membuat\s+)?(?:lapor(?:kan)?|melapor(?:kan)?|laporan|pengaduan|mengadu(?:kan)?)\b[\s,:-]*/iu',
+            '',
+            trim($message)
+        );
+        $description = trim($description ?? '');
+
+        if (mb_strlen($description) < 10) {
+            return [];
+        }
+
+        $sentences = preg_split('/[.!?]/u', $description, 2);
+        $title = is_array($sentences) ? $sentences[0] : $description;
+        $title = preg_replace('/\b(karena|sebab|soalnya|agar|supaya|berhubung)\b.*$/iu', '', $title) ?? $title;
+        $title = preg_replace('/^\s*(ada|terjadi|terdapat|bahwa)\s+/iu', '', $title) ?? $title;
+        $title = trim($title, " \t\n\r\0\x0B,;:-");
+        $title = mb_substr($title, 0, 180);
+
+        if (mb_strlen($title) < 5) {
+            $title = mb_substr($description, 0, 180);
+        }
+
+        $categoryPatterns = [
+            'Infrastruktur' => '/\b(jalan|lampu|selokan|saluran|drainase|trotoar|pohon|jembatan|berlubang|penerangan|aspal|fasilitas umum)\b/i',
+            'Kebersihan' => '/\b(sampah|limbah|kotor|kebersihan)\b/i',
+            'Keamanan' => '/\b(keamanan|kriminal|pencurian|tawuran|maling|ketertiban)\b/i',
+            'Layanan publik' => '/\b(layanan publik|pelayanan|pungli|petugas|antrean|antrian)\b/i',
+        ];
+        $categories = [];
+        foreach ($categoryPatterns as $category => $pattern) {
+            if (preg_match($pattern, $description)) {
+                $categories[] = $category;
+            }
+        }
+
+        $data = [
+            'title' => ucfirst($title),
+            'description' => $description,
+        ];
+        if (count($categories) === 1) {
+            $data['category'] = $categories[0];
+        }
+
+        return $data;
     }
 
     /**
@@ -301,6 +435,14 @@ class ChatbotController extends Controller
 
         $data['citizen_name'] = $name;
 
+        if (isset($data['title'], $data['description'], $data['category'])) {
+            return $this->askForReportLocation(
+                $sessionId,
+                $data,
+                "Terima kasih, **{$name}**! Detail laporan sudah dicatat."
+            );
+        }
+
         $this->saveReportState($sessionId, [
             'step' => 'ask_category',
             'data' => $data,
@@ -311,7 +453,12 @@ class ChatbotController extends Controller
             $categoryList .= "  {$num}. {$cat}\n";
         }
 
-        $reply = "Terima kasih, **{$name}**! 👋\n\n"
+        $acknowledgement = "Terima kasih, **{$name}**! 👋\n\n";
+        if (isset($data['title'], $data['description'])) {
+            $acknowledgement .= "Detail laporan sudah dicatat dan tidak perlu diulang.\n\n";
+        }
+
+        $reply = $acknowledgement
             . "Sekarang, pilih **kategori laporan** dengan mengetik nomornya:\n\n"
             . $categoryList
             . "\n_Contoh: ketik **1** untuk Infrastruktur_";
@@ -353,6 +500,14 @@ class ChatbotController extends Controller
 
         $data['category'] = $category;
 
+        if (isset($data['title'], $data['description'])) {
+            return $this->askForReportLocation(
+                $sessionId,
+                $data,
+                "Kategori: **{$category}** ✅ Detail laporan Anda sudah dicatat."
+            );
+        }
+
         $this->saveReportState($sessionId, [
             'step' => 'ask_title',
             'data' => $data,
@@ -363,6 +518,19 @@ class ChatbotController extends Controller
             . "_Contoh: \"Jalan berlubang di depan balai warga\"_";
 
         return $this->reportResponse($sessionId, $reply);
+    }
+
+    private function askForReportLocation(string $sessionId, array $data, string $acknowledgement)
+    {
+        $this->saveReportState($sessionId, [
+            'step' => 'ask_location',
+            'data' => $data,
+        ]);
+
+        return $this->reportResponse(
+            $sessionId,
+            $acknowledgement . "\n\nDi mana **lokasi kejadian** ini?\n\n_Contoh: \"Jl. Merdeka RT 03/RW 01, depan pos ronda\"_"
+        );
     }
 
     /**
@@ -456,10 +624,10 @@ class ChatbotController extends Controller
     {
         $phone = trim($message);
 
-        if (!preg_match('/^[0-9+() .\-]{8,30}$/', $phone)) {
+        if (!preg_match('/^(?=(?:\D*\d){8,15}\D*$)[0-9+() .\-]+$/', $phone)) {
             return $this->reportResponse(
                 $sessionId,
-                "⚠️ Format nomor telepon tidak valid.\nGunakan angka, boleh pakai tanda +, spasi, atau strip.\n\n_Contoh: 0812 3456 7890_"
+                "⚠️ Format nomor telepon tidak valid (minimal 8 digit angka).\nGunakan angka, boleh pakai tanda +, spasi, atau strip.\n\n_Contoh: 0812 3456 7890_"
             );
         }
 
@@ -497,19 +665,28 @@ class ChatbotController extends Controller
             );
         }
 
-        // Generate tracking code & simpan ke database
-        $trackingCode = 'SAPA-' . strtoupper(Str::random(8));
+        // Generate tracking code & simpan ke database dengan proteksi collision dan transaksi
+        do {
+            $trackingCode = 'SAPA-' . strtoupper(Str::random(8));
+        } while (Report::where('tracking_code', $trackingCode)->exists());
 
-        Report::create([
-            'tracking_code' => $trackingCode,
-            'citizen_name'  => $data['citizen_name'],
-            'citizen_phone' => $data['citizen_phone'],
-            'title'         => $data['title'],
-            'category'      => $data['category'],
-            'description'   => $data['description'],
-            'location'      => $data['location'],
-            'status'        => 'baru',
-        ]);
+        DB::transaction(function () use ($trackingCode, $data) {
+            $report = Report::create([
+                'tracking_code' => $trackingCode,
+                'citizen_name'  => $data['citizen_name'],
+                'citizen_phone' => $data['citizen_phone'],
+                'title'         => $data['title'],
+                'category'      => $data['category'],
+                'description'   => $data['description'],
+                'location'      => $data['location'],
+                'status'        => 'baru',
+            ]);
+
+            $report->statusLogs()->create([
+                'status'     => 'baru',
+                'staff_note' => 'Laporan dibuat melalui SAPA AI Chatbot.',
+            ]);
+        });
 
         // Hapus state flow — selesai
         $this->clearReportState($sessionId);
@@ -589,5 +766,44 @@ class ChatbotController extends Controller
         }
 
         return 'Maaf, saya tidak dapat memproses balasan dari SAPA AI.';
+    }
+
+    /**
+     * Format balasan analisis urgensi dari Langflow agar rapi dan informatif bagi warga.
+     */
+    private function formatUrgencyReply(string $reply): string
+    {
+        if (preg_match('/URGENSI:\s*(HIGH|MEDIUM|LOW)/i', $reply, $urgencyMatch)) {
+            $urgency = strtoupper($urgencyMatch[1]);
+            $badge = match ($urgency) {
+                'HIGH' => '🚨 **Tingkat Urgensi: TINGGI (HIGH)**',
+                'MEDIUM' => '⚠️ **Tingkat Urgensi: SEDANG (MEDIUM)**',
+                'LOW' => 'ℹ️ **Tingkat Urgensi: RENDAH (LOW)**',
+                default => "**Urgensi: {$urgency}**",
+            };
+
+            $reason = '';
+            if (preg_match('/ALASAN:\s*(.+)$/is', $reply, $reasonMatch)) {
+                $reason = trim($reasonMatch[1]);
+            }
+
+            $formatted = "{$badge}\n\n";
+            if ($reason) {
+                $formatted .= "• **Analisis AI:** {$reason}\n\n";
+            } else {
+                $formatted .= "{$reply}\n\n";
+            }
+
+            if ($urgency === 'HIGH') {
+                $formatted .= "⚠️ *Perhatian: Ini merupakan laporan berisiko tinggi. Jika membutuhkan tindakan cepat darurat, segera hubungi kontak darurat (Damkar: 113, Polisi: 110, Ambulans: 118).*\n\n";
+            }
+
+            $formatted .= "👉 Ingin mendaftarkan laporan ini ke petugas kelurahan?\n"
+                . "Ketik **\"lapor\"** di chat ini untuk memulai laporan resmi, atau gunakan menu **Buat Laporan Cepat** di atas.";
+
+            return $formatted;
+        }
+
+        return $reply;
     }
 }

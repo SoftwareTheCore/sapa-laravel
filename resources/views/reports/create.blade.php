@@ -4,6 +4,9 @@
 	<meta charset="UTF-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1.0">
 	<link rel="icon" type="image/png" href="{{ asset('images/sapalogo.png') }}">
+	<link rel="preconnect" href="https://fonts.googleapis.com">
+	<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+	<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
 	<title>Buat Laporan | SAPA</title>
 	@vite(['resources/css/app.css', 'resources/js/app.js'])
 </head>
@@ -59,6 +62,11 @@
 				Nomor telepon
 				<input required name="citizen_phone" value="{{ old('citizen_phone') }}" type="tel" inputmode="tel" placeholder="Contoh: 0812 3456 7890">
 				<small class="field-help">Gunakan nomor yang aktif dan dapat dihubungi petugas.</small>
+			</label>
+			<label>
+				Email (opsional)
+				<input name="citizen_email" value="{{ old('citizen_email') }}" type="email" placeholder="nama@email.com">
+				<small class="field-help">Opsional, bila ingin menerima konfirmasi atau perkembangan via email.</small>
 			</label>
 			<label>
 				Judul laporan

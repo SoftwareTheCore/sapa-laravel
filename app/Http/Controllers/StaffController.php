@@ -11,8 +11,12 @@ use Illuminate\View\View;
 
 class StaffController extends Controller
 {
-    public function login(): View
+    public function login(): View|RedirectResponse
     {
+        if (Auth::check() && Auth::user()->is_staff) {
+            return redirect()->route('staff.dashboard');
+        }
+
         return view('staff.login');
     }
 
@@ -36,7 +40,7 @@ class StaffController extends Controller
     {
         $status = $request->query('status');
         $allowedStatuses = ['baru', 'diproses', 'selesai', 'ditolak'];
-        $reportsQuery = Report::latest();
+        $reportsQuery = Report::with(['statusLogs.user', 'handler'])->latest();
 
         if (in_array($status, $allowedStatuses, true)) {
             $reportsQuery->where('status', $status);
@@ -59,6 +63,12 @@ class StaffController extends Controller
         ]);
 
         $report->update(array_merge($validated, ['handled_by' => Auth::id()]));
+
+        $report->statusLogs()->create([
+            'status' => $validated['status'],
+            'staff_note' => $validated['staff_note'] ?? null,
+            'user_id' => Auth::id(),
+        ]);
 
         return back()->with('success', 'Tindak lanjut laporan berhasil disimpan.');
     }

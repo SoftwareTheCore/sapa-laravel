@@ -20,17 +20,16 @@ Route::get('/', function () {
     return view('welcome');
 });
 
-Route::post('/api/chat', [ChatbotController::class, 'chat'])->name('api.chat');
+Route::post('/api/chat', [ChatbotController::class, 'chat'])
+    ->middleware('throttle:60,1')
+    ->name('api.chat');
 
-Route::get('/laporan-cepat', function () {
-    return app(ReportController::class)->create();
-})->name('reports.create');
+Route::get('/pantau', [ReportController::class, 'track'])->name('reports.track');
 
+Route::get('/laporan-cepat', [ReportController::class, 'create'])->name('reports.create');
 Route::post('/laporan-cepat', [ReportController::class, 'store'])->name('reports.store');
 
-Route::get('/portal-petugas', function () {
-    return app(StaffController::class)->login();
-})->name('staff.login');
+Route::get('/portal-petugas', [StaffController::class, 'login'])->name('staff.login');
 Route::post('/portal-petugas', [StaffController::class, 'authenticate'])->name('staff.authenticate');
 
 Route::middleware(['auth', 'staff'])->prefix('petugas')->name('staff.')->group(function () {

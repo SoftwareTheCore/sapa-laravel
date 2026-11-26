@@ -5,6 +5,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="csrf-token" content="{{ csrf_token() }}">
     <link rel="icon" type="image/png" href="{{ asset('images/sapalogo.png') }}">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
     <title>SAPA | Layanan Warga</title>
     @vite(['resources/css/app.css', 'resources/js/app.js'])
 </head>
@@ -35,7 +38,7 @@
             <div class="section-heading"><p class="eyebrow">SATU PLATFORM UNTUK SEMUA</p><h2>Layanan yang dekat dengan Anda</h2><p>Mulai dari laporan sederhana hingga aspirasi untuk lingkungan yang lebih baik.</p></div>
             <div class="service-grid">
                 <article class="service-card featured-card"><div class="service-icon green-icon">&#9993;</div><div><h3>Laporan Cepat</h3><p>Laporkan masalah di lingkungan Anda tanpa akun dan tanpa proses yang berbelit.</p><a href="{{ route('reports.create') }}">Mulai melapor <span>&rarr;</span></a></div></article>
-                <article class="service-card"><div class="service-icon blue-icon">&#128203;</div><div><h3>Pantau Laporan</h3><p>Lihat perkembangan laporan yang pernah Anda sampaikan dengan kode laporan.</p><span class="muted-link">Segera hadir</span></div></article>
+                <article class="service-card featured-card"><div class="service-icon blue-icon">&#128203;</div><div><h3>Pantau Laporan</h3><p>Lihat perkembangan laporan yang pernah Anda sampaikan dengan kode laporan.</p><a href="{{ route('reports.track') }}">Pantau progres <span>&rarr;</span></a></div></article>
                 <article class="service-card"><div class="service-icon orange-icon">&#9733;</div><div><h3>Aspirasi Warga</h3><p>Bagikan ide dan masukan untuk membuat kelurahan kita semakin nyaman.</p><span class="muted-link">Segera hadir</span></div></article>
             </div>
         </section>
@@ -159,15 +162,6 @@
 
     <script>
     (function () {
-        // ──────────────────────────────────────────────
-        // KONFIGURASI LANGFLOW
-        // Endpoint & credentials default dapat diatur via .env
-        // ──────────────────────────────────────────────
-        var LANGFLOW_BASE_URL = 'http://127.0.0.1:7860';
-        var LANGFLOW_FLOW_ID  = '6e10128d-eb36-42f5-8aed-d894f30327fa';
-        var LANGFLOW_API_KEY  = 'YOUR_API_KEY_HERE';
-        // ──────────────────────────────────────────────
-
         var isInReportFlow = false;
 
         // Inisialisasi Session ID (menggunakan crypto.randomUUID() jika tersedia)
@@ -330,7 +324,7 @@
             }
         }
 
-        // Kirim pesan ke Backend Proxy (atau Direct Fetch ke Langflow)
+        // Kirim pesan ke Backend Proxy Laravel (/api/chat)
         function sendMessage() {
             var text = input.value.trim();
             if (!text) return;
@@ -345,7 +339,6 @@
             var csrfMeta = document.querySelector('meta[name="csrf-token"]');
             var csrfToken = csrfMeta ? csrfMeta.content : '';
 
-            // 1. Coba panggil Laravel Proxy Endpoint terlebih dahulu
             fetch('{{ route("api.chat") }}', {
                 method: 'POST',
                 headers: {
@@ -359,11 +352,13 @@
                 })
             })
             .then(function (res) {
-                if (!res.ok) {
-                    // Jika Proxy gagal/error 404, fallback ke direct Langflow fetch
-                    return fetchDirectLangflow(text);
-                }
-                return res.json();
+                return res.json().then(function (data) {
+                    if (!res.ok) {
+                        var errMsg = data.reply || data.message || 'Terjadi kendala (' + res.status + ')';
+                        throw new Error(errMsg);
+                    }
+                    return data;
+                });
             })
             .then(function (data) {
                 removeTyping();
@@ -374,50 +369,14 @@
                 if (!chatWin.classList.contains('is-open')) dot.removeAttribute('hidden');
             })
             .catch(function (err) {
-                // Fallback ke Direct Langflow Fetch jika proxy tidak tersedia
-                fetchDirectLangflow(text);
+                removeTyping();
+                appendMessage('bot', '&#9888; ' + escHtml(err.message || 'Maaf, layanan SAPA AI sedang sibuk. Silakan coba kembali sesaat lagi.'));
+                status.textContent = 'Siap membantu';
             })
             .finally(function () {
                 sendBtn.disabled = false;
                 input.focus();
             });
-        }
-
-        // Langflow Direct Fetch (sesuai snippet JS yang diberikan)
-        function fetchDirectLangflow(text) {
-            var payload = {
-                "output_type": "chat",
-                "input_type": "text",
-                "input_value": text,
-                "session_id": SESSION_ID
-            };
-
-            var options = {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'x-api-key': LANGFLOW_API_KEY
-                },
-                body: JSON.stringify(payload)
-            };
-
-            return fetch(LANGFLOW_BASE_URL + '/api/v1/run/' + LANGFLOW_FLOW_ID, options)
-                .then(function (res) {
-                    if (!res.ok) throw new Error('HTTP ' + res.status);
-                    return res.json();
-                })
-                .then(function (data) {
-                    removeTyping();
-                    var reply = parseLangflowResponse(data);
-                    appendMessage('bot', formatReplyText(reply));
-                    status.textContent = 'Siap membantu';
-                    if (!chatWin.classList.contains('is-open')) dot.removeAttribute('hidden');
-                })
-                .catch(function (err) {
-                    removeTyping();
-                    appendMessage('bot', '&#9888; Gagal terhubung ke SAPA AI. Pastikan server Langflow berjalan di <code>' + escHtml(LANGFLOW_BASE_URL) + '</code>.<br><small style="color:#9aa9a2">(' + escHtml(err.message) + ')</small>');
-                    status.textContent = 'Koneksi gagal';
-                });
         }
 
         sendBtn.addEventListener('click', sendMessage);
