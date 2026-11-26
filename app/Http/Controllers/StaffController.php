@@ -42,14 +42,14 @@ class StaffController extends Controller
         $allowedStatuses = ['baru', 'diproses', 'selesai', 'ditolak'];
         $reportsQuery = Report::with(['statusLogs.user', 'handler'])->latest();
 
-        if (in_array($status, $allowedStatuses, true)) {
+        if (\in_array($status, $allowedStatuses, true)) {
             $reportsQuery->where('status', $status);
         } else {
             $status = 'semua';
         }
 
         return view('staff.dashboard', [
-            'reports' => $reportsQuery->paginate(12)->withQueryString(),
+            'reports' => $reportsQuery->paginate(12)->appends($request->query()),
             'statusCounts' => Report::query()->selectRaw('status, count(*) as total')->groupBy('status')->pluck('total', 'status'),
             'activeStatus' => $status,
         ]);
@@ -75,9 +75,12 @@ class StaffController extends Controller
 
     public function photo(Report $report)
     {
-        abort_unless($report->photo_path && Storage::disk('public')->exists($report->photo_path), 404);
+        /** @var \Illuminate\Filesystem\FilesystemAdapter $publicDisk */
+        $publicDisk = Storage::disk('public');
 
-        return response()->file(Storage::disk('public')->path($report->photo_path));
+        abort_unless($report->photo_path && $publicDisk->exists($report->photo_path), 404);
+
+        return response()->file($publicDisk->path($report->photo_path));
     }
 
     public function logout(Request $request): RedirectResponse

@@ -62,6 +62,38 @@ class ChatbotController extends Controller
             return $this->handleReportStep($sessionId, $reportState, $message, $lowerMsg);
         }
 
+        // Check a supplied tracking code before general status guidance.
+        if (preg_match('/SAPA-[A-Z0-9]{8}/i', $message, $matches)) {
+            $code = strtoupper($matches[0]);
+            $report = Report::where('tracking_code', $code)->first();
+
+            if ($report) {
+                $statusText = match ($report->status) {
+                    'baru' => 'Baru Diterima (Menunggu penanganan)',
+                    'diproses' => 'Sedang Diproses oleh Petugas',
+                    'selesai' => 'Selesai Ditindaklanjuti',
+                    'ditolak' => 'Ditolak',
+                    default => ucfirst($report->status),
+                };
+
+                $reply = "📌 **Status Laporan {$report->tracking_code}**\n\n"
+                    . "• **Judul:** {$report->title}\n"
+                    . "• **Kategori:** {$report->category}\n"
+                    . "• **Lokasi:** {$report->location}\n"
+                    . "• **Status:** {$statusText}\n"
+                    . ($report->staff_note ? "• **Catatan Petugas:** {$report->staff_note}\n" : "")
+                    . "• **Tanggal Lapor:** " . $report->created_at->translatedFormat('d F Y, H:i') . " WIB";
+
+                return response()->json([
+                    'output_type' => 'chat',
+                    'input_type' => 'text',
+                    'session_id' => $sessionId,
+                    'reply' => $reply,
+                    'source' => 'system_tracking'
+                ]);
+            }
+        }
+
         $localReply = $this->answerCommonQuestion($lowerMsg);
         if ($localReply !== null) {
             return $this->localResponse($sessionId, $localReply, 'local_faq');
@@ -96,38 +128,6 @@ class ChatbotController extends Controller
                 'reply' => $quickGreetings[$lowerMsg],
                 'source' => 'local_fast_path'
             ]);
-        }
-
-        // 3. Fast Path Token Saver: Pengecekan Kode Tracking SAPA (0 Token LLM terpakai)
-        if (preg_match('/SAPA-[A-Z0-9]{8}/i', $message, $matches)) {
-            $code = strtoupper($matches[0]);
-            $report = Report::where('tracking_code', $code)->first();
-
-            if ($report) {
-                $statusText = match ($report->status) {
-                    'baru' => 'Baru Diterima (Menunggu penanganan)',
-                    'diproses' => 'Sedang Diproses oleh Petugas',
-                    'selesai' => 'Selesai Ditindaklanjuti',
-                    'ditolak' => 'Ditolak',
-                    default => ucfirst($report->status),
-                };
-
-                $reply = "📌 **Status Laporan {$report->tracking_code}**\n\n"
-                    . "• **Judul:** {$report->title}\n"
-                    . "• **Kategori:** {$report->category}\n"
-                    . "• **Lokasi:** {$report->location}\n"
-                    . "• **Status:** {$statusText}\n"
-                    . ($report->staff_note ? "• **Catatan Petugas:** {$report->staff_note}\n" : "")
-                    . "• **Tanggal Lapor:** " . $report->created_at->translatedFormat('d F Y, H:i') . " WIB";
-
-                return response()->json([
-                    'output_type' => 'chat',
-                    'input_type' => 'text',
-                    'session_id' => $sessionId,
-                    'reply' => $reply,
-                    'source' => 'system_tracking'
-                ]);
-            }
         }
 
         if (!$this->isCommunityIssue($lowerMsg)) {
